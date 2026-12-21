@@ -17,9 +17,9 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(StytchOpenApiHttpClient)}-{Guid.NewGuid():N}";
+    private readonly string _cacheKey = CreateCacheKey();
 
-    private const string _prodBaseUrl = "https://api.stytch.com";
+    private static readonly Uri _prodBaseAddress = new("https://api.stytch.com");
 
     public StytchOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -29,34 +29,64 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Stytch:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            string authHeaderName = state.config["Stytch:AuthHeaderName"] ?? "Authorization";
-            string? projectId = state.config["Stytch:ProjectId"];
-            string? secret = state.config["Stytch:Secret"];
+            string? baseUrl = config["Stytch:ClientBaseUrl"];
+            string authHeaderName = config["Stytch:AuthHeaderName"] ?? "Authorization";
+            string? projectId = config["Stytch:ProjectId"];
+            string? secret = config["Stytch:Secret"];
             string authHeaderValue;
 
             if (!string.IsNullOrWhiteSpace(projectId) && !string.IsNullOrWhiteSpace(secret))
             {
-                string credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{projectId}:{secret}"));
-                authHeaderValue = $"Basic {credentials}";
+                authHeaderValue = CreateBasicHeader(projectId, secret);
             }
             else
             {
-                var apiKey = state.config.GetStringStrict("Stytch:ApiKey");
-                string authHeaderValueTemplate = state.config["Stytch:AuthHeaderValueTemplate"] ?? "Basic {token}";
-                authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+                var apiKey = config.GetStringStrict("Stytch:ApiKey");
+                string? template = config["Stytch:AuthHeaderValueTemplate"];
+                authHeaderValue = template is null ? "Basic " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
             }
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
                 }
             };
         }, cancellationToken);
+    }
+
+    private static string CreateBasicHeader(string user, string password)
+    {
+        const string prefix = "Basic ";
+        int count = checked(Encoding.UTF8.GetByteCount(user) + 1 + Encoding.UTF8.GetByteCount(password));
+        int length = checked(prefix.Length + (count + 2) / 3 * 4);
+        return string.Create(length, (user, password, count), static (destination, state) =>
+        {
+            prefix.AsSpan().CopyTo(destination);
+            Span<byte> bytes = state.count <= 256 ? stackalloc byte[state.count] : new byte[state.count];
+            try
+            {
+                int offset = Encoding.UTF8.GetBytes(state.user, bytes);
+                bytes[offset++] = (byte)':';
+                Encoding.UTF8.GetBytes(state.password, bytes[offset..]);
+                Convert.TryToBase64Chars(bytes, destination[prefix.Length..], out _);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            }
+        });
+    }
+
+    private static string CreateCacheKey()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
