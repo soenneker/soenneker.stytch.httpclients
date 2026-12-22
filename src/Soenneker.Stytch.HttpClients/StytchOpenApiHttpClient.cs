@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Text;
@@ -17,7 +18,7 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = CreateCacheKey();
+    private string? _cacheKey;
 
     private static readonly Uri _prodBaseAddress = new("https://api.stytch.com");
 
@@ -29,7 +30,7 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, _config, static config =>
+        return _httpClientCache.Get(Volatile.Read(ref _cacheKey) ?? InitializeCacheKey(), _config, static config =>
         {
             string? baseUrl = config["Stytch:ClientBaseUrl"];
             string authHeaderName = config["Stytch:AuthHeaderName"] ?? "Authorization";
@@ -67,7 +68,10 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
         return string.Create(length, (user, password, count), static (destination, state) =>
         {
             prefix.AsSpan().CopyTo(destination);
-            Span<byte> bytes = state.count <= 256 ? stackalloc byte[state.count] : new byte[state.count];
+            byte[]? rented = null;
+            Span<byte> bytes = state.count <= 256
+                ? stackalloc byte[state.count]
+                : (rented = ArrayPool<byte>.Shared.Rent(state.count)).AsSpan(0, state.count);
             try
             {
                 int offset = Encoding.UTF8.GetBytes(state.user, bytes);
@@ -78,24 +82,28 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
             finally
             {
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
         });
     }
 
-    private static string CreateCacheKey()
+    private string InitializeCacheKey()
     {
         Span<byte> bytes = stackalloc byte[16];
         Guid.NewGuid().TryWriteBytes(bytes);
-        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+        string key = System.Buffers.Text.Base64Url.EncodeToString(bytes);
+        return Interlocked.CompareExchange(ref _cacheKey, key, null) ?? key;
     }
 
     public void Dispose()
     {
-        _httpClientCache.RemoveSync(_cacheKey);
+        if (Volatile.Read(ref _cacheKey) is { } key)
+            _httpClientCache.RemoveSync(key);
     }
 
     public ValueTask DisposeAsync()
     {
-        return _httpClientCache.Remove(_cacheKey);
+        return Volatile.Read(ref _cacheKey) is { } key ? _httpClientCache.Remove(key) : default;
     }
 }
