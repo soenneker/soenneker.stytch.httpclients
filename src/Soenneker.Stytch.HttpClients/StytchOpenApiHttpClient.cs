@@ -10,6 +10,7 @@ using Soenneker.Dtos.HttpClientOptions;
 using Soenneker.Extensions.Configuration;
 using Soenneker.Stytch.HttpClients.Abstract;
 using Soenneker.Utils.HttpClientCache.Abstract;
+using Soenneker.Utils.HttpClientCache;
 
 namespace Soenneker.Stytch.HttpClients;
 
@@ -18,7 +19,7 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = CreateCacheKey();
+    private readonly string _cacheKey = HttpClientCacheKey.Create();
 
     private static readonly Uri _prodBaseAddress = new("https://api.stytch.com");
 
@@ -86,13 +87,6 @@ public sealed class StytchOpenApiHttpClient : IStytchOpenApiHttpClient
                     ArrayPool<byte>.Shared.Return(rented);
             }
         });
-    }
-
-    private static string CreateCacheKey()
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        Guid.NewGuid().TryWriteBytes(bytes);
-        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
